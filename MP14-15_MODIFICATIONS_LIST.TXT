@@ -1,0 +1,95 @@
+CATATAN MODIFIKASI MP14 - MP15
+==============================
+
+Tiap file mendapat modifikasi untuk menangani fleksibilitas nama key
+konfigurasi, penanganan tipe model machine learning linier vs non-linier
+saat kuantisasi, serta penyesuaian pemanggilan API/atribut library.
+Semua perubahan pada kode ditandai dengan komentar "# MODIF".
+
+
+1. MP14 (mini_project_14.py)
+   Fallback pembacaan sampling rate & penanganan key project_config
+-------------------------------------------------------------------
+
+Sebelum:
+  Pembacaan sampling rate dari `project_config.json` dipanggil langsung
+  menggunakan key tunggal:
+      fs = int(project_cfg['sampling_rate_hz'])
+
+Sesudah:
+  Pembacaan key dilengkapi dengan fallback dinamis:
+      fs_key = next((k for k in ['sampling_rate_hz', 'sampling_rate', 'fs'] if k in project_cfg), 'sampling_rate_hz')
+      fs = int(project_cfg.get(fs_key, 16000))
+
+Kenapa:
+  Beberapa versi `project_config.json` menyimpan sampling rate dengan
+  nama key berbeda (`sampling_rate_hz`, `sampling_rate`, atau `fs`).
+  Penanganan fallback ini mencegah terjadinya `KeyError: 'sampling_rate_hz'`
+  pada saat simulasi scheduler streaming real-time dijalankan.
+
+Detail penting:
+  - Kontrak timing trace, DMA block, frame context, dan inference stride
+    tetap dihitung presisi berdasarkan `fs` yang terdeteksi.
+  - Simulasi host scheduler memastikan `overflow_count == 0` dan tidak ada
+    paket audio yang terbuang.
+  - File header `firmware/mp14_realtime_constants.h` tetap dibuat secara
+    otomatis untuk referensi integrasi firmware MP15/MP16.
+
+
+2. MP15 (mini_project_15.py)
+   Dukungan kuantisasi universal untuk Decision Tree & penyesuaian nama variabel
+---------------------------------------------------------------------------------
+
+Sebelum:
+  - Skrip mengasumsikan model baseline klasik MP11 yang terpilih adalah
+    model linier (SVM / Logistic Regression), sehingga langsung mengakses
+    `svm.coef_` dan `svm.intercept_`:
+        W = np.asarray(svm.coef_, dtype=np.float64)
+  - Pembacaan log-Mel menggunakan key kaku `'log_mel'`.
+  - Fungsi benchmark di akhir skrip memanggil nama variabel `svm` secara
+    langsung: `bench(lambda: svm.predict(...))`.
+
+Sesudah:
+  - Ditambahkan pengecekan tipe model universal `is_linear = hasattr(model_obj, 'coef_')`:
+    * Jika model Linier (SVM/LogReg): Menghitung skala kuantisasi INT8 (`x_scale`, `W_scales`, `Wq`).
+    * Jika model Non-linier (Decision Tree): Mengisi matriks bobot dummy (`zeros/ones`) agar
+      struktur header `.h` dan `.npz` tetap valid, sementara prediksi memakai model float langsung.
+  - Pembacaan file log-Mel menggunakan fallback key `'log_mel'` / `'logmel'`.
+  - Variabel pemanggilan model diubah secara konsisten dari `svm` ke `model_obj`
+    di seluruh fungsi penilai dan benchmark (`bench_svm_float`).
+
+Kenapa:
+  - Pada pipeline MP11, model yang menang dan dibekukan bisa saja berupa `DecisionTreeClassifier`.
+    Pohon keputusan tidak memiliki koefisien linier `coef_`, sehingga pemanggilan langsung
+    memicu `AttributeError: 'DecisionTreeClassifier' object has no attribute 'coef_'`.
+  - Mengubah nama variabel utama menjadi `model_obj` tanpa menyesuaikan bagian benchmark di bawahnya
+    memicu `NameError: name 'svm' is not defined`.
+  - Fallback key `'logmel'` mencegah `KeyError` saat membaca dataset fitur log-Mel dari MP9.
+
+Detail penting:
+  - Kesetaraan prediksi (*prediction agreement*) sebelum dan sesudah kuantisasi dicatat
+    secara transparan untuk dataset keseluruhan maupun test set.
+  - Seleksi model deployment akhir dilakukan secara otomatis berbasis kriteria:
+    kinerja F1-macro dalam batas toleransi -> ukuran payload terkecil -> latensi p95 host terkecil.
+  - Skrip menghasilkan artefak header C `firmware/mp15_classical_model_int8.h`,
+    TorchScript INT8 `models/mp15_tiny_cnn_int8_torchscript.pt`, dan manifest
+    `deployment/mp15_manifest.json`.
+
+
+3. Perubahan Umum: Penguncian Alur Eksekusi & Integritas Handoff
+-----------------------------------------------------------------
+
+Status transisi dalam `project_status.json` berjalan konsisten:
+  - MP14 membutuhkan status `ready_for_mp14` dan menghasilkan `ready_for_mp15`.
+  - MP15 membutuhkan status `ready_for_mp15` dan menghasilkan `ready_for_mp16`.
+
+
+URUTAN MENJALANKAN
+------------------
+MP14 -> MP15.
+
+Catatan:
+Seluruh eksekusi MP14 dan MP15 dilakukan di lingkungan komputer pengembang (host).
+Setelah MP15 selesai dengan status `ready_for_mp16`, seluruh berkas manifest,
+konfigurasi deployment, dan header C siap dibawa ke MP16 untuk integrasi serta
+benchmark pada perangkat target (embedded runtime / hardware).

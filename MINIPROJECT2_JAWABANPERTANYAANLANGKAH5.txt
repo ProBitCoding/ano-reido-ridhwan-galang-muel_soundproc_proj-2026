@@ -1,0 +1,9 @@
+• Konfigurasi mana yang menghasilkan ukuran file paling kecil?
+8k8 atau 8000hz 8 bit
+
+
+• Apa yang terjadi pada batas frekuensi ketika sampling rate turun dari 16 kHz menjadi 8 kHz?
+Batas Nyquist berkurang setelah perubahan sample rate turun menjadi 8khz.
+
+• Mengapa proyek tetap memilih 16 kHz/16-bit walaupun file 8 kHz/8s-bit lebih kecil?
+Untuk menetapkan kualitas suara untuk meningkatkan keakuratan pengolahan.

@@ -1,0 +1,168 @@
+CATATAN MODIFIKASI MP7 - MP10
+=============================
+
+Tiap file dapat satu modifikasi utama. Semua perubahan di kode ditandai
+komentar "# MODIF". Ada juga satu perubahan umum soal handoff (bagian 5).
+
+
+1. MP7 (mp07_preprocessing.py)
+   Profil noise diambil dari frame yang ditandai VAD sebagai "diam"
+-----------------------------------------------------------------
+
+Sebelum:
+  Profil noise untuk spectral subtraction diambil dari 20% kolom STFT
+  dengan energi terendah.
+
+Sesudah:
+  Profil noise diambil dari frame yang dinyatakan tidak aktif oleh VAD
+  (raw_active == False), lalu dipetakan ke kolom STFT lewat waktu
+  tengah frame.
+
+Kenapa:
+  Cara lama itu seperti menebak suasana ruangan dari momen paling sepi
+  secara acak. Momen paling sepi belum tentu bagian yang memang bukan
+  suara. Frame hasil VAD sudah dihitung di skrip yang sama, jadi
+  tinggal dipakai ulang supaya estimasi noise lebih nyambung dengan
+  deteksi suaranya.
+
+Detail penting:
+  - Pemetaan frame ke kolom STFT memakai pembulatan:
+      kolom = round(waktu_tengah_frame * fs / hop_stft)
+    Dengan boundary="zeros", pusat kolom ke-k ada di waktu
+    k * hop_stft / fs. Cara ini lebih aman daripada mencocokkan waktu
+    dengan np.isin(np.round(...)) yang gampang meleset karena
+    ketelitian float.
+  - Kalau kolom diam yang ditemukan kurang dari 3, otomatis fallback ke
+    cara lama (20% energi terendah).
+  - Sumber noise dicatat sebagai "noise_source" di
+    preprocessing_config.json, mp07_preprocessing_metrics.json, dan
+    ikut dicetak di output terminal. Nilainya "vad_silent_frames" atau
+    "lowest_energy_columns".
+
+
+2. MP8 (mp08_features.py)
+   Pitch di-smoothing pakai median filter
+-----------------------------------------
+
+Sebelum:
+  F0 hasil autokorelasi langsung dipakai untuk mean/std.
+
+Sesudah:
+  F0 pada frame voiced dihaluskan dengan median filter kernel 5 sebelum
+  voiced_ratio dan mean/std dihitung. Dimensi fitur tetap 39.
+
+Kenapa:
+  Pitch autokorelasi sering loncat oktaf, tiba-tiba terbaca 2x atau 0,5x
+  dari nilai sebenarnya. Satu frame yang loncat bisa menggeser mean dan
+  std F0 cukup jauh. Median filter membuang loncatan sesaat itu tanpa
+  mengubah tren pitch.
+
+Detail penting:
+  - Ujung deret di-pad dengan nilai tepi (np.pad mode="edge") sebelum
+    medfilt. medfilt biasa mengisi tepi dengan nol, sehingga nilai di
+    awal dan akhir bisa tertarik turun.
+  - Filter dijalankan hanya kalau jumlah frame voiced >= kernel (5).
+  - Kernel dicatat di feature_config.json:
+      pitch.smoothing = "median_filter", pitch.median_kernel = 5
+  - Grafik F0 dan metrik mean/std F0 memakai pitch yang sudah dihaluskan.
+
+
+3. MP9 (mp09_dataset.py)
+   VAD disamakan dengan MP7 (+ pitch smoothing ikut MP8)
+-------------------------------------------------------
+
+Sebelum:
+  VAD di MP9 memakai threshold sederhana: relative_factor * max(rms).
+  MP7 memakai threshold adaptif berbasis persentil 10 dan 90.
+
+Sesudah:
+  VAD di preprocess() MP9 memakai rumus yang sama dengan MP7:
+      noise = persentil 10 dari rms
+      high  = persentil 90 dari rms
+      thr   = noise + relative_factor * max(0, high - noise)
+  Kalau frame aktif kurang dari 15%, threshold dipindah ke median
+  (fallback yang sama seperti MP7).
+
+Kenapa:
+  Tanpa ini, fitur dataset diproses sedikit berbeda dari pipeline yang
+  dirancang di MP7. Dengan disamakan, pipeline konsisten, dan ini juga
+  bisa jadi poin pembahasan di laporan.
+
+Tambahan di luar usulan awal:
+  Median filter pitch dari MP8 juga dipasang di extract() MP9. Tanpa
+  itu, fitur f0_hz_mean dan f0_hz_std di dataset dihitung berbeda dari
+  skema MP8, jadi tidak konsisten. Kernel dibaca dari
+  feature_config.json (default 5 kalau config lama tidak punya
+  median_kernel).
+  dataset_config.json juga mencatat vad_method dan pitch_median_kernel.
+
+Yang belum diubah:
+  MP9 tetap tidak menjalankan spectral subtraction seperti MP7. Itu
+  bagian lain dari pipeline dan bisa disebut sebagai batasan di laporan.
+
+
+4. MP10 (mp10_feature_reduction.py)
+   Skor mutual information diganti ANOVA F-test
+-----------------------------------------------
+
+Sebelum:
+  Seleksi fitur (SelectKBest) dan ranking fitur memakai
+  mutual_info_classif.
+
+Sesudah:
+  Memakai f_classif (ANOVA F-test):
+      def anova_score(X, y):
+          return np.nan_to_num(f_classif(X, y)[0])
+
+Kenapa:
+  Data cuma 24 sampel total (sekitar 16 untuk training). Dengan sampel
+  sekecil itu, estimasi mutual information sangat noisy, seperti nilai
+  rapor yang diambil dari satu kali ujian. F-test jauh lebih stabil
+  untuk jumlah sampel kecil. nan_to_num dipakai supaya fitur konstan
+  (F = NaN) tidak merusak ranking.
+
+Penamaan yang ikut diganti (supaya konsisten dan jujur):
+  mi_score                    -> anova_score
+  kandidat mi8 / mi12         -> anova8 / anova12
+  priority mi8, mi12          -> anova8, anova12
+  startswith('mi')            -> startswith('anova')
+  final_method                -> "anova_f_test"
+  top_10_mutual_information   -> top_10_anova_f
+  mutual_information (npz)    -> anova_f_score (+ anova_order)
+  Label plot ranking          -> "ANOVA F-score"
+
+Catatan:
+  Skor F-test mengukur perbedaan rata-rata antar kelas relatif terhadap
+  variansi dalam kelas. Itu hanya menangkap hubungan linear/rata-rata,
+  tidak menangkap hubungan non-linear seperti MI. Bisa disebut sebagai
+  trade-off di laporan.
+
+
+5. Perubahan umum: handoff dinonaktifkan
+----------------------------------------
+
+Cek status project_status.json di-comment di keempat file:
+  - MP7  : assert "ready_for_mp07" di-comment. Skrip ini tetap butuh
+           project_status.json karena path audio input
+           (mp07_input_audio) dan config filter (filter_final_config)
+           dibaca dari situ.
+  - MP8  : assert di-comment. Kalau key tidak ada di status, path
+           default ke features/intermediate/mp07_preprocessed_frames.npz
+           dan config/preprocessing_config.json.
+  - MP9  : assert di-comment. File status opsional (kalau tidak ada,
+           dipakai status kosong).
+  - MP10 : cek status di-comment. File status opsional.
+
+Di akhir tiap skrip, status tetap ditulis/diupdate seperti semula.
+
+
+URUTAN MENJALANKAN
+------------------
+MP7 -> MP8 -> MP9 -> MP10.
+MP9 membaca median_kernel dari feature_config.json yang dibuat MP8
+versi baru. Kalau memakai feature_config.json lama, MP9 tetap jalan
+karena defaultnya 5, tapi sebaiknya jalankan MP8 baru dulu supaya
+config-nya sinkron.
+
+Catatan: skrip belum pernah dijalankan dengan data asli, jadi hasil
+metrik (F1, noise reduction, dll.) perlu dicek ulang setelah dijalankan.

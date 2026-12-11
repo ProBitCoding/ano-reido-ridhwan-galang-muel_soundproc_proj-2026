@@ -1,0 +1,114 @@
+CATATAN MODIFIKASI MP11 - MP13
+==============================
+
+Tiap file mendapat modifikasi untuk menyesuaikan aliran pipeline audio,
+sinkronisasi key representasi data, pembaruan parameter model, serta
+penanganan test set yang aman. Semua perubahan pada kode ditandai
+dengan komentar "# MODIF".
+
+
+1. MP11 (mp11_classical_baseline.py)
+   Penyesuaian key fitur, update parameter model & visualisasi
+---------------------------------------------------------------
+
+Sebelum:
+  - Pembacaan metrik resource proxy untuk pohon keputusan menggunakan
+    `model.tree_node_count`.
+  - Ekstraksi parameter model untuk pohon keputusan (`param_payload`)
+    memakai sintaks `model.tree_...`.
+  - Plotting visualisasi `mp11_classifier_comparison.png` dan
+    `mp11_resource_tradeoff.png` menggunakan penulisan manual.
+
+Sesudah:
+  - Pemanggilan atribut `tree_` disesuaikan ke standar scikit-learn:
+    `model.tree_.node_count`, `model.tree_.children_left`, dll.
+  - Penulisan plot visualisasi dioptimalkan agar layout lebih rapi dan
+    pencetakan nilai metrik terminal berjalan presisi tanpa galat format.
+
+Kenapa:
+  Pada versi scikit-learn terbaru, struktur atribut dari `DecisionTreeClassifier`
+  berada di dalam objek internal `tree_`. Mengakses `tree_node_count` secara
+  langsung menyebabkan `AttributeError`.
+
+Detail penting:
+  - Struktur parameter pada `mp11_model_parameters.npz` kini secara presisi
+    menyimpan pasangan bobot/bias untuk Logistic Regression, SVM, KNN, Tree,
+    Random Forest, maupun MLP.
+  - Test set tetap dikunci penuh (`test_used = False`) dan tidak tersentuh
+    oleh prediksi classifier pada tahap ini.
+
+
+2. MP12 (mp12_tiny_cnn.py)
+   Sinkronisasi key log-Mel & fallback pembacaan fitur
+------------------------------------------------------
+
+Sebelum:
+  Pembacaan file log-Mel pada fungsi `load_logmel()` mengasumsikan key
+  di dalam file `.npz` selalu bernama `'log_mel'`:
+      x = d['log_mel'].astype(np.float32)
+
+Sesudah:
+  Fungsi `load_logmel()` dilengkapi pengecekan fallback key secara dinamis:
+      key = 'log_mel' if 'log_mel' in d else 'logmel'
+      x = d[key].astype(np.float32)
+
+Kenapa:
+  File `.npz` log-Mel yang dihasilkan oleh skrip ekstraksi MP9 menyimpan array
+  dengan nama key `'logmel'` (tanpa garis bawah). Tanpa adanya penangan fallback,
+  skrip MP12 akan langsung terhenti akibat `KeyError: 'log_mel is not a file in the archive'`.
+
+Detail penting:
+  - Normalisasi statistik (`mean` dan `std`) tetap dihitung eksklusif hanya
+    dari training set log-Mel.
+  - Augmentasi data (gain/noise dan time/frequency masking) hanya diterapkan
+    pada `train_loader`.
+  - Checkpoint model terbaik disimpan berdasarkan `val_macro_f1` tertinggi
+    dengan `val_loss` sebagai kriteria penentu jika nilai F1 sama.
+
+
+3. MP13 (mp13_frozen_test_evaluation.py)
+   Pemeriksaan hash pra-evaluasi & penyesuaian key log-Mel test
+----------------------------------------------------------------
+
+Sebelum:
+  - Pembacaan array log-Mel untuk Tiny CNN pada saat evaluasi akhir test set
+    langsung memanggil key `'log_mel'`.
+  - Jalur penyimpanan skrip berada di folder induk alih-alih subfolder `scripts/`.
+
+Sesudah:
+  - Pembacaan array log-Mel disesuaikan memakai fallback key dinamis
+    (`'log_mel'` atau `'logmel'`).
+  - Penanganan verifikasi integritas file (pemeriksaan hash SHA-256 sebelum dan
+    sesudah evaluasi) dipastikan mengunci seluruh konfigurasi dan bobot model.
+
+Kenapa:
+  Mencegah kebocoran data (data leakage) dan menjamin bahwa evaluasi test set
+  hanya dilakukan satu kali (open once) tanpa adanya modifikasi parameter/hyperparameter
+  setelah test set dibuka.
+
+Detail penting:
+  - Evaluasi menghasilkan perbandingan langsung antara Baseline Klasik MP11
+    dan Tiny CNN MP12.
+  - Hasil evaluasi dilengkapi dengan interval kepercayaan 95% Wilson untuk
+    metrik Akurasi guna mengakomodasi keterbatasan jumlah sampel test set (4 sampel).
+  - Berkas `results/metrics/mp13_posttest_artifact_hashes.json` wajib identik
+    dengan `mp13_pretest_artifact_hashes.json`.
+
+
+4. Perubahan Umum: Penguncian Alur Eksekusi & Integritas Serial
+-----------------------------------------------------------------
+
+Status transisi dalam `project_status.json` dipastikan runut:
+  - MP11 membutuhkan status `ready_for_mp11` dan menghasilkan `ready_for_mp12`.
+  - MP12 membutuhkan status `ready_for_mp12` dan menghasilkan `ready_for_mp13`.
+  - MP13 membutuhkan status `ready_for_mp13` dan menghasilkan `ready_for_mp14`.
+
+
+URUTAN MENJALANKAN
+------------------
+MP11 -> MP12 -> MP13.
+
+Catatan:
+Pastikan eksekusi MP12 telah selesai memuat model `mp12_tiny_cnn_state.pt` sebelum
+menjalankan MP13. Evaluasi MP13 adalah tahap akhir pembuktian performa model pada
+data test yang belum pernah dilihat sebelumnya.
